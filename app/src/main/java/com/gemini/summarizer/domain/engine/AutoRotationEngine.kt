@@ -39,10 +39,16 @@ class AutoRotationEngine(
         return database.apiKeyDao().getAllValidKeys().size.coerceAtLeast(1)
     }
 
+    suspend fun getDistinctActiveAccountCount(): Int {
+        val validKeys = database.apiKeyDao().getAllValidKeys()
+        return validKeys.map { it.projectId.trim() }.filter { it.isNotEmpty() }.distinct().size.coerceAtLeast(1)
+    }
+
     suspend fun executeWithAutoRotation(
         prompt: String,
         systemInstruction: String? = null,
         fileData: GeminiFileData? = null,
+        maxTokens: Int = 4096,
         onProgressUpdate: ((String) -> Unit)? = null
     ): RotationExecutionResult {
         val now = System.currentTimeMillis()
@@ -73,9 +79,23 @@ class AutoRotationEngine(
 
             var modelHadValidAttempt = false
 
-            // Order keys using thread-safe Round-Robin so parallel chunks distribute evenly across different Cloudflare accounts
-            val startIndex = Math.floorMod(keyIndexCounter.getAndIncrement(), validKeys.size)
-            val orderedKeys = List(validKeys.size) { i -> validKeys[(startIndex + i) % validKeys.size] }
+            // Group valid keys by Cloudflare Account ID (projectId) and order with thread-safe Round-Robin
+            // so concurrent chunks hit distinct Cloudflare accounts whenever multiple accounts exist.
+            val groupedByAccount = validKeys.groupBy { it.projectId.trim() }
+            val distinctAccounts = groupedByAccount.keys.toList()
+            val startIndex = Math.floorMod(keyIndexCounter.getAndIncrement(), distinctAccounts.size)
+            val orderedAccounts = List(distinctAccounts.size) { i -> distinctAccounts[(startIndex + i) % distinctAccounts.size] }
+            val orderedKeys = buildList {
+                val maxKeysPerAccount = groupedByAccount.values.maxOfOrNull { it.size } ?: 1
+                for (round in 0 until maxKeysPerAccount) {
+                    for (accId in orderedAccounts) {
+                        val keysForAcc = groupedByAccount[accId]
+                        if (keysForAcc != null && round < keysForAcc.size) {
+                            add(keysForAcc[round])
+                        }
+                    }
+                }
+            }
 
             // Rotate across available Cloudflare keys for current target model
             for (keyEntity in orderedKeys) {
@@ -109,7 +129,7 @@ class AutoRotationEngine(
                 onProgressUpdate?.invoke("Querying ${targetModel.displayName} with $accountDisplayName...")
 
                 var retryCount = 0
-                val maxRetries = if (validKeys.size > 1) 1 else 2
+                val maxRetries = if (validKeys.size > 1) 0 else 1
                 var callResult: GeminiApiResult<String>
                 val disableThinking = if (THINKING_MODELS.contains(targetModel.id)) false else null
 
@@ -120,7 +140,8 @@ class AutoRotationEngine(
                         apiToken = rawApiKey,
                         prompt = prompt,
                         systemInstruction = systemInstruction,
-                        enableThinking = disableThinking
+                        enableThinking = disableThinking,
+                        maxTokens = maxTokens
                     )
 
                     if (callResult is GeminiApiResult.TransientError && retryCount < maxRetries) {

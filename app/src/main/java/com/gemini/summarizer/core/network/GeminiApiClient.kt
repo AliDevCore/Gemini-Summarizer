@@ -8,6 +8,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -47,11 +48,17 @@ class GeminiApiClient {
         const val DEFAULT_MODEL = "@cf/google/gemma-4-26b-a4b-it"
     }
 
+    private val dispatcher = Dispatcher().apply {
+        maxRequests = 32
+        maxRequestsPerHost = 16
+    }
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .callTimeout(180, TimeUnit.SECONDS)
+        .dispatcher(dispatcher)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(90, TimeUnit.SECONDS)
         .build()
 
     private val gson = Gson()
@@ -64,7 +71,8 @@ class GeminiApiClient {
         prompt: String,
         systemInstruction: String? = null,
         temperature: Double? = null,
-        enableThinking: Boolean? = null
+        enableThinking: Boolean? = null,
+        maxTokens: Int = 4096
     ): GeminiApiResult<String> = withContext(Dispatchers.IO) {
         val targetModel = if (modelId.startsWith("@cf/")) modelId else DEFAULT_MODEL
         val cleanAccountId = accountId.trim()
@@ -95,7 +103,7 @@ class GeminiApiClient {
         messagesArray.add(userMsg)
 
         rootJson.add("messages", messagesArray)
-        rootJson.addProperty("max_tokens", 4096)
+        rootJson.addProperty("max_tokens", maxTokens)
         if (temperature != null) {
             rootJson.addProperty("temperature", temperature)
         }
