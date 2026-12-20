@@ -7,7 +7,10 @@ import com.gemini.summarizer.core.network.GeminiApiResult
 import com.gemini.summarizer.core.network.GeminiFileData
 import com.gemini.summarizer.core.security.SecurityManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 sealed class RotationExecutionResult {
     data class Success(
@@ -28,11 +31,17 @@ class AutoRotationEngine(
 ) {
 
     companion object {
+        private const val MAX_CONCURRENT_PER_ACCOUNT = 2
         private val keyIndexCounter = java.util.concurrent.atomic.AtomicInteger(0)
+        private val accountSemaphores = ConcurrentHashMap<String, Semaphore>()
         private val THINKING_MODELS = setOf(
             "@cf/google/gemma-4-26b-a4b-it",
             "@cf/qwen/qwen3.8-27b"
         )
+    }
+
+    private fun getAccountSemaphore(accountId: String): Semaphore {
+        return accountSemaphores.computeIfAbsent(accountId) { Semaphore(MAX_CONCURRENT_PER_ACCOUNT) }
     }
 
     suspend fun getActiveKeyCount(): Int {
@@ -40,8 +49,23 @@ class AutoRotationEngine(
     }
 
     suspend fun getDistinctActiveAccountCount(): Int {
+        val now = System.currentTimeMillis()
+        database.quotaStateDao().clearExpiredCooldowns(now)
+
         val validKeys = database.apiKeyDao().getAllValidKeys()
-        return validKeys.map { it.projectId.trim() }.filter { it.isNotEmpty() }.distinct().size.coerceAtLeast(1)
+        val distinctAccounts = validKeys.map { it.projectId.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (distinctAccounts.isEmpty()) return 1
+
+        val primaryModelId = database.modelDao().getEnabledTextModels().firstOrNull()?.id
+            ?: return distinctAccounts.size
+
+        val activeCooldownAccounts = database.quotaStateDao().getAllQuotaStates()
+            .filter { it.modelId == primaryModelId && it.isRateLimited && it.cooldownUntilTimestamp > now }
+            .map { it.projectId.trim() }
+            .toSet()
+
+        val availableCount = distinctAccounts.count { it !in activeCooldownAccounts }
+        return if (availableCount > 0) availableCount else distinctAccounts.size
     }
 
     suspend fun executeWithAutoRotation(
@@ -132,17 +156,20 @@ class AutoRotationEngine(
                 val maxRetries = if (validKeys.size > 1) 0 else 1
                 var callResult: GeminiApiResult<String>
                 val disableThinking = if (THINKING_MODELS.contains(targetModel.id)) false else null
+                val accountSemaphore = getAccountSemaphore(accountId)
 
                 while (true) {
-                    callResult = apiClient.generateContent(
-                        modelId = targetModel.id,
-                        accountId = accountId,
-                        apiToken = rawApiKey,
-                        prompt = prompt,
-                        systemInstruction = systemInstruction,
-                        enableThinking = disableThinking,
-                        maxTokens = maxTokens
-                    )
+                    callResult = accountSemaphore.withPermit {
+                        apiClient.generateContent(
+                            modelId = targetModel.id,
+                            accountId = accountId,
+                            apiToken = rawApiKey,
+                            prompt = prompt,
+                            systemInstruction = systemInstruction,
+                            enableThinking = disableThinking,
+                            maxTokens = maxTokens
+                        )
+                    }
 
                     if (callResult is GeminiApiResult.TransientError && retryCount < maxRetries) {
                         retryCount++
