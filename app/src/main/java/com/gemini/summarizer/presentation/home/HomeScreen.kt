@@ -442,6 +442,11 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
 
             // Live Diagnostic Activity Log
             if (uiState.liveLogs.isNotEmpty()) {
+                val logScrollState = rememberScrollState()
+                LaunchedEffect(uiState.liveLogs.size) {
+                    logScrollState.animateScrollTo(logScrollState.maxValue)
+                }
+
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     modifier = Modifier.fillMaxWidth()
@@ -452,25 +457,54 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Activity & Diagnostic Log",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            if (uiState.isLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Activity & Diagnostic Log",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (uiState.isLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(
+                                        ClipData.newPlainText("Diagnostic Logs", uiState.liveLogs.joinToString("\n"))
+                                    )
+                                    Toast.makeText(context, "Diagnostic logs copied", Toast.LENGTH_SHORT).show()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Logs", modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Copy", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                         Spacer(Modifier.height(6.dp))
-                        uiState.liveLogs.takeLast(6).forEach { logLine ->
-                            Text(
-                                text = logLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        SelectionContainer {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 220.dp)
+                                    .verticalScroll(logScrollState),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                uiState.liveLogs.forEach { logLine ->
+                                    Text(
+                                        text = logLine,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
                     }
                 }
